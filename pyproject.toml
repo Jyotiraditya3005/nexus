@@ -1,0 +1,34 @@
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["backend", "tests"]
+addopts = "-q"
+markers = [
+  "postgres: needs NEXUS_TEST_POSTGRES (a superuser DSN of a throwaway server)",
+  "redis: needs NEXUS_TEST_REDIS (the URL of a throwaway Redis)",
+]
+
+[tool.ruff]
+line-length = 130
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "ASYNC", "S"]
+ignore = [
+  "B008",   # Depends() in signatures is how FastAPI works
+  "S603",   # subprocess calls are covered by the sandbox wrapper
+  "E501",   # long lines are left to judgement
+  "UP042",  # (str, Enum) is what SQLAlchemy and JSON output rely on here
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["nexus", "support"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S", "ASYNC"]
+"backend/migrations/*" = ["I", "E501", "UP"]
+"backend/nexus/registry/sandbox.py" = ["S606"]
+"scripts/*" = ["S", "ASYNC"]
+
+[tool.coverage.run]
+source = ["backend/nexus"]
+omit = ["backend/nexus/mcp_servers/*"]

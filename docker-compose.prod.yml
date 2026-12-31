@@ -1,0 +1,22 @@
+# Production overrides:  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+# NEXUS refuses to start if any setting here is unsafe. Put TLS in front of the frontend.
+services:
+  migrate:
+    environment:
+      NEXUS_ENV: production
+      NEXUS_DEMO_MODE: "false"
+      NEXUS_ALLOWED_ORIGINS: ${NEXUS_ALLOWED_ORIGINS:?for example https://nexus.example.com}
+  backend:
+    environment:
+      NEXUS_ENV: production
+      NEXUS_DEMO_MODE: "false"
+      NEXUS_ALLOW_DYNAMIC_SERVERS: ${NEXUS_ALLOW_DYNAMIC_SERVERS:-false}
+      NEXUS_ALLOWED_ORIGINS: ${NEXUS_ALLOWED_ORIGINS:?for example https://nexus.example.com}
+      NEXUS_ALLOWED_REMOTE_HOSTS: ${NEXUS_ALLOWED_REMOTE_HOSTS:-}
+      NEXUS_BOOTSTRAP_ADMIN_EMAIL: ${NEXUS_BOOTSTRAP_ADMIN_EMAIL:-}
+      NEXUS_BOOTSTRAP_ADMIN_PASSWORD: ${NEXUS_BOOTSTRAP_ADMIN_PASSWORD:-}
+      NEXUS_OIDC_AUDIENCE: ${NEXUS_OIDC_AUDIENCE:-}
+      NEXUS_SHARED_CONNECTOR_ORGS: ${NEXUS_SHARED_CONNECTOR_ORGS:-default}
+      NEXUS_APPROVAL_WEBHOOK_URL: ${NEXUS_APPROVAL_WEBHOOK_URL:-}
+      NEXUS_PAYLOAD_RETENTION_DAYS: ${NEXUS_PAYLOAD_RETENTION_DAYS:-30}
+    ports: !reset []

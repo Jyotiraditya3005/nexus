@@ -1,0 +1,161 @@
+# Local demo on production-shaped parts: PostgreSQL, Redis, a reverse proxy, and
+# one MCP server isolated in its own container. Everything listens on localhost.
+#
+#   cp .env.example .env     then fill in the keys (python -m nexus.cli gen-keys)
+#   docker compose up --build
+#
+# For production settings, add:  -f docker-compose.prod.yml
+name: nexus
+
+x-hardened: &hardened
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  backend:
+    <<: *hardened
+    build: ./backend
+    environment: &backend-environment
+      NEXUS_ENV: development
+      NEXUS_DEMO_MODE: "true"
+      NEXUS_ALLOW_DYNAMIC_SERVERS: "true"
+      # A restricted role: no schema changes, and no editing or deleting of audit history.
+      DATABASE_URL: postgresql+psycopg://nexus_app:${NEXUS_DB_APP_PASSWORD:?set it in .env}@postgres:5432/nexus
+      NEXUS_AUTO_MIGRATE: "false"
+      REDIS_URL: redis://:${REDIS_PASSWORD:?set it in .env}@redis:6379/0
+      NEXUS_ENCRYPTION_KEY: ${NEXUS_ENCRYPTION_KEY:?set it in .env}
+      NEXUS_AUDIT_KEY: ${NEXUS_AUDIT_KEY:?set it in .env}
+      NEXUS_METRICS_TOKEN: ${NEXUS_METRICS_TOKEN:-}
+      NEXUS_ALLOWED_ORIGINS: http://127.0.0.1:3000,http://localhost:3000,http://127.0.0.1:8080,http://localhost:8080
+      # Register it in the dashboard as http://mcp-docs:9000/mcp
+      NEXUS_ALLOWED_REMOTE_HOSTS: mcp-docs:9000
+      NEXUS_CONNECTOR_HOSTS: ${NEXUS_CONNECTOR_HOSTS:-}
+      # For the `sso` profile: the browser and NEXUS reach Keycloak at different addresses.
+      NEXUS_OIDC_ISSUER: ${NEXUS_OIDC_ISSUER:-}
+      NEXUS_OIDC_CLIENT_ID: ${NEXUS_OIDC_CLIENT_ID:-}
+      NEXUS_OIDC_CLIENT_SECRET: ${NEXUS_OIDC_CLIENT_SECRET:-}
+      NEXUS_OIDC_DISCOVERY_URL: ${NEXUS_OIDC_DISCOVERY_URL:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    volumes: ["nexus-data:/data"]
+    ports: ["127.0.0.1:8000:8000"]
+    networks: [internal, tools, web]
+    mem_limit: 2g
+    pids_limit: 512
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_healthy }
+
+  # Runs once per start with the schema owner's password, which the backend never sees.
+  migrate:
+    <<: *hardened
+    build: ./backend
+    restart: "no"
+    command: ["python", "-m", "nexus.cli", "migrate"]
+    environment:
+      <<: *backend-environment
+      NEXUS_MIGRATION_DATABASE_URL: postgresql+psycopg://nexus_owner:${NEXUS_DB_OWNER_PASSWORD:?set it in .env}@postgres:5432/nexus
+    healthcheck: { disable: true }
+    networks: [internal]
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  frontend:
+    <<: *hardened
+    build: ./frontend
+    volumes: ["./deploy/nginx/nexus.conf:/etc/nginx/conf.d/default.conf:ro"]
+    ports: ["127.0.0.1:3000:8080"]
+    networks: [web]
+    mem_limit: 128m
+
+  frontend-lite:
+    <<: *hardened
+    build: ./frontend-lite
+    profiles: [lite]
+    ports: ["127.0.0.1:8080:8080"]
+    networks: [web]
+
+  # How to run an MCP server you do not trust: no database, no secrets, no internet.
+  mcp-docs:
+    <<: *hardened
+    build: ./backend
+    command: ["python", "-m", "nexus.mcp_servers.docs.server", "--http", "0.0.0.0:9000"]
+    environment: { NEXUS_DATA_DIR: /tmp }
+    healthcheck: { disable: true }
+    networks: [tools]
+    mem_limit: 256m
+    pids_limit: 64
+
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set it in .env}
+      NEXUS_DB_OWNER_PASSWORD: ${NEXUS_DB_OWNER_PASSWORD:?set it in .env}
+      NEXUS_DB_APP_PASSWORD: ${NEXUS_DB_APP_PASSWORD:?set it in .env}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    networks: [internal]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "nexus_app", "-d", "nexus", "-h", "127.0.0.1"], interval: 5s, retries: 12 }
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["sh", "-c", "exec redis-server --appendonly yes --maxmemory 128mb --maxmemory-policy noeviction --requirepass \"$$REDISCLI_AUTH\""]
+    environment: { REDISCLI_AUTH: "${REDIS_PASSWORD:?set it in .env}" }
+    volumes: ["redis-data:/data"]
+    networks: [internal]
+    healthcheck: { test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"], interval: 5s, retries: 12 }
+
+  # A ready-made realm for trying single sign-on. Add users at http://localhost:8180.
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4.7
+    profiles: [sso]
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:-}
+      KC_HOSTNAME: http://localhost:8180
+      KC_HOSTNAME_BACKCHANNEL_DYNAMIC: "true"
+    volumes: ["./deploy/keycloak/nexus-realm.json:/opt/keycloak/data/import/nexus-realm.json:ro"]
+    ports: ["127.0.0.1:8180:8080"]
+    networks: [web]
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    profiles: [monitoring]
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    configs: [{ source: metrics-token, target: /run/metrics-token }]
+    ports: ["127.0.0.1:9090:9090"]
+    networks: [web]
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    profiles: [monitoring]
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-}
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    ports: ["127.0.0.1:3001:3000"]
+    networks: [web]
+
+configs:
+  metrics-token:
+    content: ${NEXUS_METRICS_TOKEN:-unset}
+
+networks:
+  internal: { internal: true }
+  tools: { internal: true }
+  web: {}
+
+volumes:
+  nexus-data:
+  postgres-data:
+  redis-data:

@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push: { branches: [main] }
+  pull_request:
+
+permissions: { contents: read }
+concurrency: { group: "${{ github.workflow }}-${{ github.ref }}", cancel-in-progress: true }
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: ci }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports: ["6379:6379"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: backend/requirements-dev.txt }
+      - run: pip install --require-hashes -r backend/requirements-dev.txt
+      - run: ruff check backend tests scripts
+      - run: bandit -q -ll -r backend/nexus
+      - run: pip-audit --disable-pip -r backend/requirements.txt
+      - name: Test on SQLite with coverage
+        run: pytest --cov --cov-report=term --cov-fail-under=80
+      - name: Test on PostgreSQL and Redis
+        run: pytest
+        env:
+          NEXUS_TEST_POSTGRES: postgresql://postgres:ci@127.0.0.1:5432/postgres
+          NEXUS_TEST_REDIS: redis://127.0.0.1:6379/0
+
+  frontend:
+    runs-on: ubuntu-latest
+    defaults: { run: { working-directory: frontend } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - run: npm ci
+      - run: npm audit --audit-level=high
+      - run: npx next typegen && npm run typecheck && npm run lint && npm test
+      - run: npm run build
+
+  e2e:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm, cache-dependency-path: frontend/package-lock.json }
+      - name: Start NEXUS in demo mode
+        run: |
+          (./run.sh --demo > nexus.log 2>&1 &)
+          timeout 300 sh -c 'until curl -sf http://127.0.0.1:3000/ && curl -sf http://127.0.0.1:8000/api/health; do sleep 2; done' || { cat nexus.log; exit 1; }
+      - run: npx playwright install --with-deps chromium && npm run e2e
+        working-directory: frontend
+
+  containers:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and start the stack
+        run: |
+          (cd backend && python3 -m nexus.cli gen-keys) > .env
+          docker compose up --build -d
+          timeout 240 sh -c 'until curl -sf http://127.0.0.1:3000/api/health; do sleep 3; done' || { docker compose ps -a; docker compose logs; exit 1; }
+      - name: Smoke test through the proxy
+        run: |
+          curl -sf http://127.0.0.1:3000/api/health
+          curl -sf http://127.0.0.1:3000/policies/ > /dev/null
+          docker compose exec -T postgres psql -U postgres -d nexus -Atc "SELECT has_table_privilege('nexus_app', 'audit_events', 'DELETE')" | grep -qx f
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/mcp)" = 401
+      - name: Scan images
+        run: |
+          for image in nexus-backend nexus-frontend; do
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image \
+              --exit-code 1 --severity CRITICAL --ignore-unfixed "$image"
+          done
+      - if: always()
+        run: docker compose logs --tail 100; docker compose down -v

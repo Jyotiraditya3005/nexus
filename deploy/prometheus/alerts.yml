@@ -1,0 +1,17 @@
+groups:
+  - name: nexus
+    rules:
+      - alert: NexusDown
+        expr: up{job="nexus"} == 0
+        for: 1m
+      - alert: ApprovedCallsNotStarting
+        expr: nexus_execution_queue_depth > 0
+        for: 2m
+        annotations: { summary: "Approved calls are waiting but no worker is running them." }
+      - alert: ManyDeniedCalls
+        expr: sum(rate(nexus_tool_requests_total{decision="deny"}[5m])) > 1
+        for: 5m
+        annotations: { summary: "Agents are being denied more than once a second." }
+      - alert: SlowGateway
+        expr: histogram_quantile(0.95, sum by (le) (rate(nexus_gateway_overhead_seconds_bucket[5m]))) > 0.25
+        for: 10m

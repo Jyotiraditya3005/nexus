@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>NEXUS — MCP Control Plane</title>
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<div id="login" style="position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:var(--bg, #0b0f14)">
+  <form id="login-form" style="display:flex; flex-direction:column; gap:12px; width:300px">
+    <b style="font-size:20px">NEXUS</b>
+    <label>Email<input id="login-email" type="email" autocomplete="username" required style="width:100%" /></label>
+    <label>Password<input id="login-password" type="password" autocomplete="current-password" required style="width:100%" /></label>
+    <button class="primary" type="submit">Sign in</button>
+    <div id="login-error" role="alert" style="color:#f4788a"></div>
+    <div id="login-demo" style="display:grid; gap:8px"></div>
+  </form>
+</div>
+<div class="shell">
+
+  <div class="brand">
+    <span class="brand-mark"></span>
+    <span class="brand-name">NEXUS</span>
+    <span class="brand-sub">control plane</span>
+  </div>
+
+  <div class="topbar">
+    <div class="topbar-status">
+      <span><span class="conn-dot" id="conn-dot"></span><span id="conn-label">connecting…</span></span>
+      <span>servers <b id="stat-servers">—</b></span>
+      <span>agents <b id="stat-agents">—</b></span>
+      <span>executions <b id="stat-executions">—</b></span>
+    </div>
+    <div class="topbar-status">
+      <span id="who" class="mono"></span>
+      <button id="sign-out">Sign out</button>
+      <span id="clock" class="mono"></span>
+    </div>
+  </div>
+
+  <div class="nav">
+    <div class="nav-item active" data-view="overview">Overview</div>
+    <div class="nav-item" data-view="registry">MCP Registry</div>
+    <div class="nav-item" data-view="gateway">Gateway Feed</div>
+    <div class="nav-item" data-view="policies">Policies</div>
+    <div class="nav-item" data-view="approvals">Approvals <span class="nav-badge" id="approval-count" style="display:none">0</span></div>
+    <div class="nav-item" data-view="audit">Audit Log</div>
+    <div class="nav-item" data-view="copilot">Security Copilot</div>
+  </div>
+
+  <div class="main">
+
+    <!-- OVERVIEW -->
+    <div class="view active" id="view-overview">
+      <div class="view-header">
+        <div>
+          <div class="view-title">Overview</div>
+          <div class="view-desc">Live status of connected MCP servers, agents, and recent gateway activity.</div>
+        </div>
+      </div>
+
+      <div class="grid-3" id="overview-stats"></div>
+
+      <div class="panel" style="margin-top:16px">
+        <div class="panel-head">Live gateway feed</div>
+        <div class="feed scrollbar-thin" id="overview-feed"><div class="feed-empty">Waiting for activity…</div></div>
+      </div>
+    </div>
+
+    <!-- REGISTRY -->
+    <div class="view" id="view-registry">
+      <div class="view-header">
+        <div>
+          <div class="view-title">MCP Registry</div>
+          <div class="view-desc">Servers NEXUS has discovered and connected to, and the tools each one exposes.</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Register a new MCP server</div>
+        <div style="padding:14px">
+          <div class="form-row">
+            <label>Name<input id="srv-name" placeholder="my-server" /></label>
+            <label style="flex:1; min-width:220px">Description<input id="srv-desc" placeholder="what this server does" style="width:100%" /></label>
+          </div>
+          <div class="form-row">
+            <label>Template<select id="srv-template"><option>docs</option><option>github</option><option>postgres</option><option>github-api</option><option>postgresql</option></select></label>
+          </div>
+          <button class="primary" id="srv-submit">Connect server</button>
+          <span id="srv-result" class="mono" style="margin-left:10px"></span>
+        </div>
+      </div>
+
+      <div id="registry-body"></div>
+    </div>
+
+    <!-- GATEWAY / TEST CALLS -->
+    <div class="view" id="view-gateway">
+      <div class="view-header">
+        <div>
+          <div class="view-title">Gateway Feed</div>
+          <div class="view-desc">Submit a tool call as an agent and watch it flow through policy → execution → audit.</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Submit a tool call</div>
+        <div style="padding:14px">
+          <div class="form-row">
+            <label>Agent
+              <select id="gw-agent"></select>
+            </label>
+            <label>Server
+              <select id="gw-server"></select>
+            </label>
+            <label>Tool
+              <select id="gw-tool"></select>
+            </label>
+          </div>
+          <div class="form-row">
+            <label style="flex:1; min-width:280px">Arguments (JSON)
+              <textarea id="gw-args" rows="3" style="width:100%">{}</textarea>
+            </label>
+          </div>
+          <button class="primary" id="gw-submit">Submit tool call</button>
+          <span id="gw-result" class="mono" style="margin-left:10px"></span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Live feed</div>
+        <div class="feed scrollbar-thin" id="gateway-feed"><div class="feed-empty">Waiting for activity…</div></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Recent executions</div>
+        <div id="executions-body"></div>
+      </div>
+    </div>
+
+    <!-- POLICIES -->
+    <div class="view" id="view-policies">
+      <div class="view-header">
+        <div>
+          <div class="view-title">Policies</div>
+          <div class="view-desc">RBAC rules: which agent roles may call which server/tool, and under what condition.</div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Add a policy</div>
+        <div style="padding:14px">
+          <div class="form-row">
+            <label>Name<input id="pol-name" placeholder="engineer-github-read" /></label>
+            <label>Role<input id="pol-role" placeholder="software_engineer" /></label>
+            <label>Server<input id="pol-server" placeholder="github or *" /></label>
+            <label>Tool pattern<input id="pol-tool" placeholder="search_code or *" /></label>
+            <label>Effect
+              <select id="pol-effect">
+                <option value="allow">allow</option>
+                <option value="require_approval">require_approval</option>
+                <option value="deny">deny</option>
+              </select>
+            </label>
+            <label>Rate limit /min<input id="pol-rate" placeholder="optional" /></label>
+          </div>
+          <button class="primary" id="pol-submit">Add policy</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head">Active policies</div>
+        <div id="policies-body"></div>
+      </div>
+    </div>
+
+    <!-- APPROVALS -->
+    <div class="view" id="view-approvals">
+      <div class="view-header">
+        <div>
+          <div class="view-title">Approvals</div>
+          <div class="view-desc">High-risk tool calls (delete, merge, mutating queries) pause here for a human decision.</div>
+        </div>
+      </div>
+      <div id="approvals-body"></div>
+    </div>
+
+    <!-- AUDIT -->
+    <div class="view" id="view-audit">
+      <div class="view-header">
+        <div>
+          <div class="view-title">Audit Log</div>
+          <div class="view-desc">Every policy decision, execution, and approval — the full trail.</div>
+        </div>
+      </div>
+      <div class="panel">
+        <div id="audit-body"></div>
+      </div>
+    </div>
+
+    <!-- COPILOT -->
+    <div class="view" id="view-copilot">
+      <div class="view-header">
+        <div>
+          <div class="view-title">Security Copilot</div>
+          <div class="view-desc">Analyzes real policy and execution history for over-broad permissions and risky rules.</div>
+        </div>
+        <button class="primary" id="copilot-run">Run analysis</button>
+      </div>
+      <div id="copilot-body">
+        <div class="empty-state">Run an analysis to see findings.</div>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<div id="exec-modal" class="modal-overlay" style="display:none">
+  <div class="modal">
+    <div class="modal-head">
+      <span>Execution replay</span>
+      <button id="exec-modal-close">✕</button>
+    </div>
+    <div class="modal-body" id="exec-modal-body"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
