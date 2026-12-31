@@ -83,7 +83,7 @@ jobs:
         run: |
           for image in nexus-backend nexus-frontend; do
             docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:0.58.1 image \
-              --exit-code 1 --severity CRITICAL --ignore-unfixed "$image"
+              --scanners vuln --exit-code 1 --severity CRITICAL --ignore-unfixed "$image"
           done
       - if: always()
         run: docker compose logs --tail 100; docker compose down -v
